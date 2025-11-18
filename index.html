@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Light Physics Wall</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        canvas { display: block; }
+        
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 320px;
+            pointer-events: none;
+            z-index: 10;
+            max-height: 90vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .panel {
+            background: rgba(10, 10, 10, 0.9);
+            backdrop-filter: blur(8px);
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #333;
+            color: #eee;
+            pointer-events: auto;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+            overflow-y: auto; /* Scroll if too many lights */
+            scrollbar-width: thin;
+            scrollbar-color: #444 #111;
+        }
+
+        .panel-header {
+            display: flex; justify-content: space-between; align-items: center;
+            margin-bottom: 10px; cursor: pointer;
+            position: sticky; top: 0; background: rgba(10,10,10,0.95); z-index: 5; padding-bottom: 5px; border-bottom: 1px solid #333;
+        }
+
+        h3 { margin: 0; color: #00ff88; font-size: 1.1em; letter-spacing: 1px; }
+        
+        .toggle-btn {
+            background: none; border: 1px solid #555; color: #aaa;
+            width: 24px; height: 24px; border-radius: 4px; cursor: pointer;
+        }
+
+        .control-group { margin-bottom: 12px; }
+        label { display: flex; justify-content: space-between; font-size: 0.85em; color: #ccc; margin-bottom: 5px; }
+        input[type=range] { width: 100%; cursor: pointer; accent-color: #00ff88; }
+
+        select, button {
+            width: 100%; padding: 8px; margin-top: 5px;
+            background: #222; color: white; border: 1px solid #444;
+            border-radius: 4px; cursor: pointer;
+        }
+
+        button { background: #007acc; border: none; font-weight: bold; }
+        button:hover { background: #005fa3; }
+        
+        #btnReset { background: #d63031; margin-top: 10px; }
+        #btnReset:hover { background: #b71c1c; }
+
+        /* Light Control Styles */
+        .light-controls { margin-top: 15px; border-top: 1px solid #333; padding-top: 10px; }
+        .light-row {
+            background: #1a1a1a;
+            border: 1px solid #333;
+            border-radius: 6px;
+            padding: 10px;
+            margin-bottom: 8px;
+            position: relative;
+        }
+        .light-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+        .light-title { font-size: 0.8em; color: #00ff88; font-weight: bold; }
+        .btn-remove-light {
+            background: #ff4444; color: white; border: none;
+            width: 20px; height: 20px; line-height: 18px;
+            border-radius: 50%; font-size: 12px; padding: 0;
+            margin: 0;
+        }
+        .color-picker { width: 30px; height: 20px; border: none; padding: 0; background: none; cursor: pointer; }
+        
+        .sub-label { font-size: 0.75em; color: #888; margin-bottom: 2px; display: block; }
+
+        #stats { font-size: 0.75em; color: #666; margin-top: 10px; text-align: center; }
+        #video { display: none; }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="panel">
+            <div class="panel-header" id="panelHeader">
+                <h3>MULTI-LIGHT PHYSICS</h3>
+                <button class="toggle-btn" id="toggleBtn">−</button>
+            </div>
+            
+            <div id="panel-content">
+                <div class="control-group">
+                    <select id="cameraSelect"><option>Loading...</option></select>
+                    <button id="btnStart">Start Feed</button>
+                </div>
+
+                <div class="control-group">
+                    <label>Grid Size: <span id="valSize">25</span></label>
+                    <input type="range" id="sliderSize" min="5" max="50" value="25">
+                </div>
+
+                <div class="control-group">
+                    <label>Video Brightness</label>
+                    <input type="range" id="sliderBright" min="-1.0" max="1.0" step="0.1" value="0.0">
+                </div>
+
+                <div class="control-group">
+                    <label>Video Contrast</label>
+                    <input type="range" id="sliderContrast" min="0.0" max="3.0" step="0.1" value="1.0">
+                </div>
+
+                <button id="btnReset">Rebuild Wall</button>
+
+                <div class="light-controls">
+                    <label>Light Sources</label>
+                    <button id="btnAddLight" style="background: #444; margin-bottom: 10px;">+ Add New Light</button>
+                    <div id="lightList"></div>
+                </div>
+
+                <div id="stats">Active Bodies: 0</div>
+            </div>
+        </div>
+    </div>
+
+    <video id="video" playsinline muted autoplay></video>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import * as CANNON from 'cannon-es';
+
+        // --- Config ---
+        const CUBE_SIZE = 100;
+        const GAP = 2;
+        const GRAVITY = -1000;
+        const TIME_STEP = 1 / 60;
+
+        // --- Globals ---
+        let scene, camera, renderer, controls;
+        let world;
+        let instancedMesh; 
+        let bodies = [];   
+        let videoTexture;
+        
+        // Light System Globals
+        let lightObjects = []; // Stores { mesh, body, light, id }
+        let lightIdCounter = 0;
+
+        // Shader Uniforms
+        const videoUniforms = {
+            uBrightness: { value: 0.0 },
+            uContrast: { value: 1.0 }
+        };
+
+        // Helper Object
+        const dummy = new THREE.Object3D();
+        
+        // Interaction
+        let raycaster = new THREE.Raycaster();
+        let mouse = new THREE.Vector2();
+        let dragPlane, jointBody, mouseConstraint;
+        let isDragging = false;
+
+        // UI Elements
+        const video = document.getElementById('video');
+        const btnStart = document.getElementById('btnStart');
+        const btnReset = document.getElementById('btnReset');
+        const btnAddLight = document.getElementById('btnAddLight');
+        const lightList = document.getElementById('lightList');
+        const cameraSelect = document.getElementById('cameraSelect');
+        const sliderSize = document.getElementById('sliderSize');
+        const sliderBright = document.getElementById('sliderBright');
+        const sliderContrast = document.getElementById('sliderContrast');
+        const valSize = document.getElementById('valSize');
+        const statsDiv = document.getElementById('stats');
+        const panelContent = document.getElementById('panel-content');
+        const toggleBtn = document.getElementById('toggleBtn');
+
+        // State
+        let gridSize = 25; 
+
+        init();
+
+        function init() {
+            // 1. Physics
+            world = new CANNON.World();
+            world.gravity.set(0, GRAVITY, 0);
+            world.broadphase = new CANNON.SAPBroadphase(world);
+            world.allowSleep = true;
+            world.solver.iterations = 4; 
+            world.solver.tolerance = 0.05;
+
+            const defMat = new CANNON.Material('default');
+            const defContact = new CANNON.ContactMaterial(defMat, defMat, { friction: 0.4, restitution: 0.1 });
+            world.addContactMaterial(defContact);
+
+            // 2. Scene
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x050505);
+            scene.fog = new THREE.Fog(0x050505, 2000, 12000);
+
+            // 3. Camera
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 20000);
+            camera.position.set(0, 1000, 4000);
+
+            // 4. Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            // 5. Controls
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+
+            // 6. Base Lighting
+            const ambient = new THREE.AmbientLight(0xffffff, 0.1);
+            scene.add(ambient);
+
+            // 7. Environment
+            addGround();
+            setupDragInteraction();
+            
+            // 8. Build
+            createPlaceholderTexture();
+            createInstancedWall();
+            
+            // Add one default light
+            addLightSource(0xffffff, 5000, 75);
+
+            // 9. Events
+            if (navigator.mediaDevices) getCameras();
+            window.addEventListener('resize', onWindowResize);
+            btnStart.addEventListener('click', startStream);
+            
+            sliderSize.addEventListener('input', (e) => valSize.textContent = e.target.value);
+            sliderBright.addEventListener('input', (e) => videoUniforms.uBrightness.value = parseFloat(e.target.value));
+            sliderContrast.addEventListener('input', (e) => videoUniforms.uContrast.value = parseFloat(e.target.value));
+            
+            btnReset.addEventListener('click', () => {
+                gridSize = parseInt(sliderSize.value);
+                createInstancedWall();
+            });
+
+            btnAddLight.addEventListener('click', () => {
+                // Add a random colored light
+                const randomColor = Math.floor(Math.random()*16777215);
+                addLightSource(randomColor, 5000, 75);
+            });
+
+            toggleBtn.addEventListener('click', () => {
+                const isHidden = panelContent.style.display === 'none';
+                panelContent.style.display = isHidden ? 'block' : 'none';
+                toggleBtn.textContent = isHidden ? '−' : '+';
+            });
+
+            animate();
+        }
+
+        function addGround() {
+            const groundBody = new CANNON.Body({ mass: 0, shape: new CANNON.Plane() });
+            groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+            world.addBody(groundBody);
+
+            const geo = new THREE.PlaneGeometry(20000, 20000);
+            const mat = new THREE.MeshStandardMaterial({ color: 0x111, roughness: 0.8 });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.rotation.x = -Math.PI / 2;
+            mesh.receiveShadow = true;
+            scene.add(mesh);
+        }
+
+        // --- Dynamic Light System ---
+        function addLightSource(colorHex, intensity, radius) {
+            const id = lightIdCounter++;
+            
+            // 1. Visual Mesh
+            const geo = new THREE.SphereGeometry(radius, 32, 32);
+            const mat = new THREE.MeshStandardMaterial({ 
+                color: colorHex, 
+                emissive: colorHex, 
+                emissiveIntensity: 2 
+            });
+            const mesh = new THREE.Mesh(geo, mat);
+            
+            // Random position above wall
+            const xPos = (Math.random() - 0.5) * 1000;
+            mesh.position.set(xPos, 800, 1000);
+            scene.add(mesh);
+
+            // 2. Light Source
+            const light = new THREE.PointLight(colorHex, intensity, 4000, 1.5);
+            light.castShadow = true;
+            light.shadow.bias = -0.001;
+            // Optimization: Lower shadow map resolution for multiple lights
+            light.shadow.mapSize.width = 1024;
+            light.shadow.mapSize.height = 1024;
+            mesh.add(light);
+
+            // 3. Physics Body
+            const shape = new CANNON.Sphere(radius);
+            const body = new CANNON.Body({
+                mass: 50,
+                shape: shape,
+                linearDamping: 0.9,
+                angularDamping: 0.9
+            });
+            body.position.set(xPos, 800, 1000);
+            world.addBody(body);
+
+            const lightObj = { id, mesh, body, light, params: { radius } };
+            lightObjects.push(lightObj);
+
+            // 4. Create UI
+            createLightControlUI(lightObj);
+        }
+
+        function removeLightSource(id) {
+            const index = lightObjects.findIndex(l => l.id === id);
+            if (index === -1) return;
+
+            const l = lightObjects[index];
+            
+            // Cleanup Three.js
+            scene.remove(l.mesh);
+            l.mesh.geometry.dispose();
+            l.mesh.material.dispose();
+            l.light.dispose();
+
+            // Cleanup Physics
+            world.removeBody(l.body);
+
+            // Remove from array
+            lightObjects.splice(index, 1);
+
+            // Remove UI
+            const el = document.getElementById(`light-row-${id}`);
+            if(el) el.remove();
+        }
+
+        function createLightControlUI(lightObj) {
+            const div = document.createElement('div');
+            div.className = 'light-row';
+            div.id = `light-row-${lightObj.id}`;
+
+            // Convert int color to hex string for input
+            const hexColor = '#' + new THREE.Color(lightObj.mesh.material.color).getHexString();
+
+            div.innerHTML = `
+                <div class="light-header">
+                    <span class="light-title">Light #${lightObj.id + 1}</span>
+                    <div style="display:flex; gap:10px; align-items:center;">
+                        <input type="color" class="color-picker" value="${hexColor}">
+                        <button class="btn-remove-light">×</button>
+                    </div>
+                </div>
+                
+                <span class="sub-label">Brightness (Max 200k)</span>
+                <input type="range" class="inp-bright" min="0" max="200000" step="1000" value="${lightObj.light.intensity}">
+                
+                <span class="sub-label">Size (Radius)</span>
+                <input type="range" class="inp-size" min="20" max="200" step="5" value="${lightObj.params.radius}">
+            `;
+
+            lightList.appendChild(div);
+
+            // Event Listeners
+            const colorInput = div.querySelector('.color-picker');
+            const brightInput = div.querySelector('.inp-bright');
+            const sizeInput = div.querySelector('.inp-size');
+            const removeBtn = div.querySelector('.btn-remove-light');
+
+            colorInput.addEventListener('input', (e) => {
+                const c = new THREE.Color(e.target.value);
+                lightObj.mesh.material.color.set(c);
+                lightObj.mesh.material.emissive.set(c);
+                lightObj.light.color.set(c);
+            });
+
+            brightInput.addEventListener('input', (e) => {
+                lightObj.light.intensity = parseFloat(e.target.value);
+            });
+
+            sizeInput.addEventListener('input', (e) => {
+                const newRadius = parseFloat(e.target.value);
+                // Update Visual
+                lightObj.mesh.geometry.dispose();
+                lightObj.mesh.geometry = new THREE.SphereGeometry(newRadius, 32, 32);
+                
+                // Update Physics
+                // In Cannon, easiest way to resize is update shape radius and bounding radius
+                lightObj.body.shapes[0].radius = newRadius;
+                lightObj.body.updateBoundingRadius();
+                lightObj.params.radius = newRadius;
+            });
+
+            removeBtn.addEventListener('click', () => {
+                removeLightSource(lightObj.id);
+            });
+        }
+
+        // --- Standard Setup ---
+        function createPlaceholderTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#222'; ctx.fillRect(0,0,512,512);
+            ctx.strokeStyle = '#00ff88'; ctx.lineWidth = 10; ctx.strokeRect(0,0,512,512);
+            ctx.fillStyle = '#fff'; ctx.font = 'bold 60px Arial'; ctx.textAlign = 'center';
+            ctx.fillText("GPU", 256, 220);
+            ctx.fillText("INSTANCING", 256, 290);
+            
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            videoTexture = tex;
+        }
+
+        function getCustomMaterial() {
+            const mat = new THREE.MeshStandardMaterial({
+                map: videoTexture,
+                roughness: 0.4,
+                metalness: 0.1
+            });
+
+            mat.onBeforeCompile = (shader) => {
+                shader.uniforms.uBrightness = videoUniforms.uBrightness;
+                shader.uniforms.uContrast = videoUniforms.uContrast;
+
+                shader.vertexShader = `
+                    attribute vec4 instanceUV; 
+                    varying vec2 vInstanceUV;
+                    varying float vIsFront;
+                ` + shader.vertexShader;
+
+                shader.vertexShader = shader.vertexShader.replace(
+                    '#include <begin_vertex>',
+                    `
+                    #include <begin_vertex>
+                    vInstanceUV = instanceUV.xy + uv * instanceUV.zw;
+                    vIsFront = normal.z > 0.5 ? 1.0 : 0.0;
+                    `
+                );
+
+                shader.fragmentShader = `
+                    uniform float uBrightness;
+                    uniform float uContrast;
+                    varying vec2 vInstanceUV;
+                    varying float vIsFront;
+                ` + shader.fragmentShader;
+
+                shader.fragmentShader = shader.fragmentShader.replace(
+                    '#include <map_fragment>',
+                    `
+                    #ifdef USE_MAP
+                        vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+                        if(vIsFront > 0.5) {
+                            vec4 texColor = texture2D( map, vInstanceUV );
+                            texColor.rgb = (texColor.rgb - 0.5) * uContrast + 0.5;
+                            texColor.rgb += uBrightness;
+                            sampledDiffuseColor = texColor;
+                        } else {
+                            sampledDiffuseColor = vec4(0.15, 0.15, 0.15, 1.0); 
+                        }
+                        diffuseColor *= sampledDiffuseColor;
+                    #endif
+                    `
+                );
+            };
+            mat.customProgramCacheKey = () => 'instanced-video-fx';
+            return mat;
+        }
+
+        function createInstancedWall() {
+            if (instancedMesh) {
+                scene.remove(instancedMesh);
+                instancedMesh.geometry.dispose();
+                instancedMesh.material.dispose();
+            }
+            bodies.forEach(b => world.removeBody(b));
+            bodies = [];
+
+            const cols = gridSize;
+            const rows = Math.floor(gridSize * 0.75); 
+            const count = cols * rows;
+            statsDiv.textContent = `Active Bodies: ${count}`;
+
+            const halfExtents = new CANNON.Vec3(CUBE_SIZE/2, CUBE_SIZE/2, CUBE_SIZE/2);
+            const boxShape = new CANNON.Box(halfExtents);
+
+            const geometry = new THREE.BoxGeometry(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE);
+            const material = getCustomMaterial();
+
+            instancedMesh = new THREE.InstancedMesh(geometry, material, count);
+            instancedMesh.castShadow = true;
+            instancedMesh.receiveShadow = true;
+            instancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); 
+
+            const instanceUV = new Float32Array(count * 4);
+
+            const totalW = cols * (CUBE_SIZE + GAP);
+            const totalH = rows * (CUBE_SIZE + GAP);
+            const startX = -totalW / 2 + CUBE_SIZE / 2;
+            const startY = CUBE_SIZE / 2 + 10;
+
+            let i = 0;
+            for (let y = 0; y < rows; y++) {
+                for (let x = 0; x < cols; x++) {
+                    const body = new CANNON.Body({
+                        mass: 10,
+                        shape: boxShape,
+                        linearDamping: 0.01,
+                        angularDamping: 0.01
+                    });
+                    body.position.set(startX + x * (CUBE_SIZE + GAP), startY + y * (CUBE_SIZE + GAP), 0);
+                    body.allowSleep = true;
+                    body.sleepSpeedLimit = 0.5;
+                    body.sleepTimeLimit = 1.0;
+                    
+                    world.addBody(body);
+                    bodies.push(body);
+
+                    dummy.position.copy(body.position);
+                    dummy.updateMatrix();
+                    instancedMesh.setMatrixAt(i, dummy.matrix);
+
+                    const uScale = 1 / cols;
+                    const vScale = 1 / rows;
+                    instanceUV[i*4 + 0] = x * uScale;
+                    instanceUV[i*4 + 1] = y * vScale;
+                    instanceUV[i*4 + 2] = uScale;
+                    instanceUV[i*4 + 3] = vScale;
+                    i++;
+                }
+            }
+            geometry.setAttribute('instanceUV', new THREE.InstancedBufferAttribute(instanceUV, 4));
+            scene.add(instancedMesh);
+
+            const maxDim = Math.max(totalW, totalH);
+            camera.position.set(0, totalH * 0.5, maxDim * 1.5);
+            controls.target.set(0, totalH * 0.4, 0);
+        }
+
+        // --- Interaction ---
+        function setupDragInteraction() {
+            const planeGeo = new THREE.PlaneGeometry(50000, 50000);
+            const planeMat = new THREE.MeshBasicMaterial({ visible: false });
+            dragPlane = new THREE.Mesh(planeGeo, planeMat);
+            scene.add(dragPlane);
+
+            const shape = new CANNON.Sphere(5);
+            jointBody = new CANNON.Body({ mass: 0, collisionFilterGroup: 0 });
+            jointBody.addShape(shape);
+            world.addBody(jointBody);
+
+            window.addEventListener('pointerdown', onPointerDown);
+            window.addEventListener('pointermove', onPointerMove);
+            window.addEventListener('pointerup', onPointerUp);
+        }
+
+        function onPointerDown(event) {
+            if (event.button !== 0) return;
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            
+            // Check all lights and the wall
+            const lightMeshes = lightObjects.map(l => l.mesh);
+            const objectsToCheck = [instancedMesh, ...lightMeshes];
+
+            const intersects = raycaster.intersectObjects(objectsToCheck);
+
+            if (intersects.length > 0) {
+                isDragging = true;
+                controls.enabled = false;
+
+                const hit = intersects[0];
+                const hitPoint = hit.point;
+                let bodyToDrag = null;
+
+                // Check if we hit a light
+                const lightMatch = lightObjects.find(l => l.mesh === hit.object);
+                if (lightMatch) {
+                    bodyToDrag = lightMatch.body;
+                } 
+                // Check if we hit a block
+                else if (hit.object === instancedMesh) {
+                    const instanceId = hit.instanceId; 
+                    bodyToDrag = bodies[instanceId];
+                }
+
+                if(bodyToDrag) {
+                    bodyToDrag.wakeUp();
+                    dragPlane.position.copy(hitPoint);
+                    dragPlane.quaternion.copy(camera.quaternion);
+                    jointBody.position.copy(hitPoint);
+
+                    const localPivot = new CANNON.Vec3();
+                    bodyToDrag.pointToLocalFrame(new CANNON.Vec3(hitPoint.x, hitPoint.y, hitPoint.z), localPivot);
+
+                    mouseConstraint = new CANNON.PointToPointConstraint(bodyToDrag, localPivot, jointBody, new CANNON.Vec3(0,0,0));
+                    world.addConstraint(mouseConstraint);
+                }
+            }
+        }
+
+        function onPointerMove(event) {
+            if (!isDragging) return;
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObject(dragPlane);
+            if (intersects.length > 0) {
+                jointBody.position.copy(intersects[0].point);
+            }
+        }
+
+        function onPointerUp() {
+            if (isDragging) {
+                world.removeConstraint(mouseConstraint);
+                mouseConstraint = null;
+                isDragging = false;
+                controls.enabled = true;
+            }
+        }
+
+        // --- Video ---
+        async function getCameras() {
+            try {
+                await navigator.mediaDevices.getUserMedia({ video: true });
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const videoDevices = devices.filter(d => d.kind === 'videoinput');
+                cameraSelect.innerHTML = '';
+                videoDevices.forEach(device => {
+                    const option = document.createElement('option');
+                    option.value = device.deviceId;
+                    option.text = device.label || `Camera ${cameraSelect.length + 1}`;
+                    cameraSelect.appendChild(option);
+                });
+            } catch (err) { console.error(err); }
+        }
+
+        async function startStream() {
+            const deviceId = cameraSelect.value;
+            if (!deviceId) return;
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+                });
+                video.srcObject = stream;
+                await video.play();
+                
+                videoTexture = new THREE.VideoTexture(video);
+                videoTexture.colorSpace = THREE.SRGBColorSpace;
+                
+                instancedMesh.material.map = videoTexture;
+                instancedMesh.material.needsUpdate = true;
+
+                btnStart.textContent = "Active";
+                btnStart.style.background = "#28a745";
+            } catch (err) { alert("Error starting video."); }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // Anti-Gravity for ALL lights
+            lightObjects.forEach(l => {
+                const antiGravityForce = new CANNON.Vec3(0, -GRAVITY * l.body.mass, 0);
+                l.body.applyForce(antiGravityForce, l.body.position);
+                
+                l.mesh.position.copy(l.body.position);
+                l.mesh.quaternion.copy(l.body.quaternion);
+            });
+
+            world.step(TIME_STEP);
+
+            for (let i = 0; i < bodies.length; i++) {
+                const body = bodies[i];
+                if(body.sleepState !== CANNON.Body.SLEEPING) {
+                    dummy.position.copy(body.position);
+                    dummy.quaternion.copy(body.quaternion);
+                    dummy.updateMatrix();
+                    instancedMesh.setMatrixAt(i, dummy.matrix);
+                }
+            }
+            instancedMesh.instanceMatrix.needsUpdate = true;
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
